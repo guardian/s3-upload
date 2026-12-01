@@ -95,7 +95,7 @@ class Application(
         (maybeProjectName, form.files) match {
           case (Some(projectName), Seq(file)) if file.key == INTERACTIVE_ZIP_INPUT_NAME && file.filename.toLowerCase().endsWith(".zip") =>
             try {
-              Try(s3Actions.uploadInteractiveZip(file.ref.path, projectName, request.user.email, InteractiveUploaderConfig, controllerComponents.fileMimeTypes)) match {
+              Try(s3Actions.uploadInteractiveZip(file.ref.path, projectName, InteractiveUploaderConfig, controllerComponents.fileMimeTypes)) match {
                 case Success(Right(published)) =>
                   Ok(views.html.uploaded(request.user, Seq(published), previewUrl = published.url)(request))
                 case Success(Left(zipError)) =>

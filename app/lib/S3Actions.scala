@@ -81,7 +81,7 @@ class S3Actions() {
     }
   }
 
-  def uploadInteractiveZip(archive: Path, project: String, userEmail: String, config: Config, mimeTypes: FileMimeTypes): Either[ZipError, S3UploadSuccess] = {
+  def uploadInteractiveZip(archive: Path, project: String, config: Config, mimeTypes: FileMimeTypes): Either[ZipError, S3UploadSuccess] = {
     Using.resource(new ZipFile(archive.toFile)) { zip =>
       val prefix = config.key(s"${InteractiveZip.projectSlug(project)}/${UUID.randomUUID()}")
       InteractiveZip.getZippedFiles(zip).map { filesInZip =>
@@ -93,7 +93,6 @@ class S3Actions() {
           val baseRequest = PutObjectRequest.builder().bucket(config.bucketName).key(s"$prefix/${entry.getName}")
             .contentType(mimeTypes.forFileName(entry.getName).getOrElse("application/octet-stream"))
             .cacheControl(s"max-age=${InteractiveZip.CACHE_CONTROL_MAX_AGE}")
-            .metadata(Map("author" -> userEmail).asJava)
           val requestWithAcl = if (config.setPublicAcl) baseRequest.acl(ObjectCannedACL.PUBLIC_READ) else baseRequest
           val request = requestWithAcl.build()
           config.s3Client.putObject(request, RequestBody.fromBytes(InteractiveZip.readFileFromZip(zip, entry)))
