@@ -1,11 +1,13 @@
 package controllers
 
 import java.io.EOFException
-import java.nio.file.{Files, Paths}
 import java.util.zip.ZipException
 import org.apache.pekko.stream.Materializer
 import com.gu.pandomainauth.PublicSettings
 import lib._
+import com.gu.pandomainauth.model.User
+import play.api.libs.Files.TemporaryFile
+import play.api.mvc.MultipartFormData.FilePart
 import play.api.mvc.{Action, AnyContent, ControllerComponents, MaxSizeExceeded, Result}
 import play.api.libs.json._
 import com.gu.permissions.PermissionsProvider
@@ -38,14 +40,7 @@ class Application(
       }
 
       case Right(multipartForm) => {
-        val uploads : Seq[S3UploadResponse] = multipartForm.files.map { f =>
-          val temporaryFilePath = Paths.get(s"/tmp/${f.filename}")
-          f.ref.moveTo(temporaryFilePath, replace = true)
-
-          val res = s3Actions.upload(temporaryFilePath.toFile, request.user, ChartsToolConfig, ChartsToolConfig.setPublicAcl)
-          Files.delete(temporaryFilePath)
-          res
-        }
+        val uploads : Seq[S3UploadResponse] = Application.uploadParts(s3Actions, multipartForm.files, request.user, ChartsToolConfig, ChartsToolConfig.setPublicAcl)
 
         uploads.head match {
           case failure: S3UploadFailure => InternalServerError(Json.toJson(failure))
@@ -65,14 +60,7 @@ class Application(
       }
 
       case Right(multipartForm) => {
-        val uploads : Seq[S3UploadResponse] = multipartForm.files.map { f =>
-          val temporaryFilePath = Paths.get(s"/tmp/${f.filename}")
-          f.ref.moveTo(temporaryFilePath, replace = true)
-
-          val res = s3Actions.upload(temporaryFilePath.toFile, request.user, S3UploadAppConfig, setPublicAcl = false)
-          Files.delete(temporaryFilePath)
-          res
-        }
+        val uploads : Seq[S3UploadResponse] = Application.uploadParts(s3Actions, multipartForm.files, request.user, S3UploadAppConfig, setPublicAcl = false)
 
         Ok(views.html.uploaded(request.user, uploads)(request))
       }
@@ -115,3 +103,11 @@ class Application(
   }
 }
 
+
+object Application {
+  // Upload straight from Play's uniquely-named temporary files and always remove them afterwards,
+  // even if an upload fails part-way through
+  private[controllers] def uploadParts(s3Actions: S3Actions, files: Seq[FilePart[TemporaryFile]], user: User, config: Config, setPublicAcl: Boolean): Seq[S3UploadResponse] =
+    try files.map(f => s3Actions.upload(f.ref.path, f.filename, user, config, setPublicAcl))
+    finally files.foreach(_.ref.delete())
+}
