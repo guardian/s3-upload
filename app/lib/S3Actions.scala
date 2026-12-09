@@ -8,7 +8,6 @@ import java.util.zip.ZipFile
 import play.api.http.FileMimeTypes
 
 import scala.util.Using
-import software.amazon.awssdk.services.s3.S3Client
 import com.gu.pandomainauth.model.User
 import lib.InteractiveZip.ZipError
 import play.api.libs.json.{JsPath, JsString, Writes}
@@ -62,30 +61,27 @@ object S3UploadResponse {
 }
 
 class S3Actions() {
-  private val s3NotFoundStatusList = List(403, 404)
-
   def upload(path: Path, originalName: String, user: User, config: Config, setPublicAcl: Boolean): S3UploadResponse =
     UploadFileName.sanitise(originalName) match {
       case Left(error) => S3UploadFailure(None, Some(originalName), Some(error))
       case Right(name) =>
         val key = config.key(name)
-        getObject(key, config.bucketName, config.s3Client) match {
-          case None => {
-            val metadata = Map("author" -> user.email)
-            val requestBuilder = PutObjectRequest.builder().bucket(config.bucketName).key(key).metadata(metadata.asJava)
+        val metadata = Map("author" -> user.email)
+        // Create-only write: S3 rejects the PUT if the key already exists, so concurrent uploads cannot overwrite each other
+        val requestBuilder = PutObjectRequest.builder().bucket(config.bucketName).key(key).metadata(metadata.asJava).ifNoneMatch("*")
 
-            if (setPublicAcl) {
-              requestBuilder.contentType("text/html").acl(ObjectCannedACL.PUBLIC_READ)
-            }
-            val request = requestBuilder.build()
+        if (setPublicAcl) {
+          requestBuilder.contentType("text/html").acl(ObjectCannedACL.PUBLIC_READ)
+        }
+        val request = requestBuilder.build()
 
-            config.s3Client.putObject(request, RequestBody.fromFile(path)) match {
-              case _: PutObjectResponse => S3UploadResponse.buildSuccess(request, config, request.key())
-              case _ => S3UploadFailure(None, Some(name), Some("Upload Failed"))
-            }
-
-          }
-          case _ => S3UploadFailure(None, Some(name), Some("File with that name already exists"))
+        try {
+          config.s3Client.putObject(request, RequestBody.fromFile(path))
+          S3UploadResponse.buildSuccess(request, config, key)
+        } catch {
+          // 412: key already exists; 409: a concurrent conditional write to the same key is in progress
+          case e: S3Exception if e.statusCode() == 412 || e.statusCode() == 409 =>
+            S3UploadFailure(None, Some(name), Some("File with that name already exists"))
         }
     }
 
@@ -111,14 +107,5 @@ class S3Actions() {
       }
     }
   }
-
-  def getObject(key: String, bucketName: String, s3Client: S3Client) = {
-    try {
-      s3Client.getObject(GetObjectRequest.builder().bucket(bucketName).key(key).build())
-    } catch {
-      case e: S3Exception if s3NotFoundStatusList.contains(e.statusCode()) => None
-    }
-  }
-
 }
 

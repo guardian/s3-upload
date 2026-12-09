@@ -3,7 +3,7 @@ package lib
 import java.net.URI
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
-import software.amazon.awssdk.services.s3.model.PutObjectRequest
+import software.amazon.awssdk.services.s3.model.{PutObjectRequest, S3Exception}
 
 class S3ActionsSuite extends munit.FunSuite {
   private val s3Actions = new S3Actions()
@@ -47,5 +47,28 @@ class S3ActionsSuite extends munit.FunSuite {
     val result = withFile("x")(path => s3Actions.upload(path, "../..", StubS3.user, new StubConfig(client), setPublicAcl = false))
     assertEquals(result, S3UploadFailure(None, Some("../.."), Some("Invalid file name")))
     assert(client.puts.isEmpty)
+  }
+
+  test("upload sends a create-only conditional put and never reads the existing object") {
+    val client = new RecordingS3Client
+    withFile("x")(path => s3Actions.upload(path, "a.txt", StubS3.user, new StubConfig(client), setPublicAcl = true))
+    assertEquals(client.puts.map(_.ifNoneMatch()).toList, List("*"))
+    assertEquals(client.getObjectCalls, 0)
+  }
+
+  Seq(412, 409).foreach { status =>
+    test(s"upload maps a $status conditional write failure to 'already exists'") {
+      val client = new RecordingS3Client(_ => throw StubS3.s3Exception(status))
+      val result = withFile("x")(path => s3Actions.upload(path, "dup.txt", StubS3.user, new StubConfig(client), setPublicAcl = false))
+      assertEquals(result, S3UploadFailure(None, Some("dup.txt"), Some("File with that name already exists")))
+      assertEquals(client.getObjectCalls, 0)
+    }
+  }
+
+  test("upload propagates other S3 errors") {
+    val client = new RecordingS3Client(_ => throw StubS3.s3Exception(403))
+    intercept[S3Exception] {
+      withFile("x")(path => s3Actions.upload(path, "a.txt", StubS3.user, new StubConfig(client), setPublicAcl = false))
+    }
   }
 }

@@ -19,7 +19,7 @@ class RecordingS3Client(onPut: PutObjectRequest => PutObjectResponse = _ => PutO
 
   override def getObject(request: GetObjectRequest): software.amazon.awssdk.core.ResponseInputStream[GetObjectResponse] = {
     getObjectCalls += 1
-    throw S3Exception.builder().statusCode(404).message("Not Found").build()
+    throw new UnsupportedOperationException("upload must not open object bodies")
   }
 
   override def serviceName(): String = "s3"
