@@ -1,14 +1,13 @@
 package lib
 
-import java.io.File
-import java.net.URI
+import java.net.{URI, URLEncoder}
+import java.nio.charset.StandardCharsets.UTF_8
 import java.util.{Locale, UUID}
 import java.nio.file.Path
 import java.util.zip.ZipFile
 import play.api.http.FileMimeTypes
 
 import scala.util.Using
-import software.amazon.awssdk.services.s3.S3Client
 import com.gu.pandomainauth.model.User
 import lib.InteractiveZip.ZipError
 import play.api.libs.json.{JsPath, JsString, Writes}
@@ -34,15 +33,20 @@ case class ZipUploadFailure(url: Option[URI], fileName: Option[String], msg: Opt
   extends S3UploadResponse
 
 object S3UploadResponse {
+  // Percent-encode each path segment so keys containing characters such as `[`, `%` or `#` yield a valid URI
+  private def encodePath(key: String): String =
+    key.split("/", -1).map(segment => URLEncoder.encode(segment, UTF_8).replace("+", "%20")).mkString("/")
+
   def buildSuccess(putObjectRequest: PutObjectRequest, config: Config, key: String) = {
+    val encodedKey = encodePath(key)
     val uri = config.maybePrettyBaseUrl match {
       case Some(prettyBaseUrl) =>
-        s"$prettyBaseUrl/$key"
+        s"$prettyBaseUrl/$encodedKey"
       case None =>
-        s"https://s3-eu-west-1.amazonaws.com/${putObjectRequest.bucket()}/$key"
+        s"https://s3-eu-west-1.amazonaws.com/${putObjectRequest.bucket()}/$encodedKey"
     }
 
-    S3UploadSuccess(Some(new URI(uri)), Some(putObjectRequest.key()), None)
+    S3UploadSuccess(Some(URI.create(uri)), Some(putObjectRequest.key()), None)
   }
 
   implicit val writesUri: Writes[URI] = (uri: URI) => JsString(uri.toString)
@@ -57,29 +61,29 @@ object S3UploadResponse {
 }
 
 class S3Actions() {
-  private val s3NotFoundStatusList = List(403, 404)
-
-  def upload(file: File, user: User, config: Config, setPublicAcl: Boolean): S3UploadResponse = {
-
-    getObject(config.key(file.getName), config.bucketName, config.s3Client) match {
-      case None => {
+  def upload(path: Path, originalName: String, user: User, config: Config, setPublicAcl: Boolean): S3UploadResponse =
+    UploadFileName.sanitise(originalName) match {
+      case Left(error) => S3UploadFailure(None, Some(originalName), Some(error))
+      case Right(name) =>
+        val key = config.key(name)
         val metadata = Map("author" -> user.email)
-        val requestBuilder = PutObjectRequest.builder().bucket(config.bucketName).key(config.key(file.getName)).metadata(metadata.asJava)
+        // Create-only write: S3 rejects the PUT if the key already exists, so concurrent uploads cannot overwrite each other
+        val requestBuilder = PutObjectRequest.builder().bucket(config.bucketName).key(key).metadata(metadata.asJava).ifNoneMatch("*")
 
         if (setPublicAcl) {
           requestBuilder.contentType("text/html").acl(ObjectCannedACL.PUBLIC_READ)
         }
         val request = requestBuilder.build()
 
-        config.s3Client.putObject(request, RequestBody.fromFile(file.toPath)) match {
-          case _: PutObjectResponse => S3UploadResponse.buildSuccess(request, config, request.key())
-          case _ => S3UploadFailure(None, Some(file.getName), Some("Upload Failed"))
+        try {
+          config.s3Client.putObject(request, RequestBody.fromFile(path))
+          S3UploadResponse.buildSuccess(request, config, key)
+        } catch {
+          // 412: key already exists; 409: a concurrent conditional write to the same key is in progress
+          case e: S3Exception if e.statusCode() == 412 || e.statusCode() == 409 =>
+            S3UploadFailure(None, Some(name), Some("File with that name already exists"))
         }
-
-      }
-      case _ => S3UploadFailure(None, Some(file.getName), Some("File with that name already exists"))
     }
-  }
 
   def uploadInteractiveZip(archive: Path, project: String, config: Config, mimeTypes: FileMimeTypes): Either[ZipError, S3UploadSuccess] = {
     Using.resource(new ZipFile(archive.toFile)) { zip =>
@@ -103,14 +107,5 @@ class S3Actions() {
       }
     }
   }
-
-  def getObject(key: String, bucketName: String, s3Client: S3Client) = {
-    try {
-      s3Client.getObject(GetObjectRequest.builder().bucket(bucketName).key(key).build())
-    } catch {
-      case e: S3Exception if s3NotFoundStatusList.contains(e.statusCode()) => None
-    }
-  }
-
 }
 
